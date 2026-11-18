@@ -90,6 +90,8 @@
     </util:list>
 
     <alias name="solrServiceResourceIndexPlugin" alias="org.dspace.discovery.SolrServiceResourceRestrictionPlugin"/>
+    <bean id="embeddingIndexingConfiguration" class="org.dspace.discovery.EmbeddingIndexingConfiguration"
+        autowire-candidate="true" lazy-init="false"/>
 
     <alias name="solrServiceResourceIndexPlugin"
         alias="org.dspace.discovery.SolrServiceResourceRestrictionPlugin"/>

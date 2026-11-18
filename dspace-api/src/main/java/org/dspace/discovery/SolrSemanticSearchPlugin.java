@@ -15,7 +15,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.solr.client.solrj.SolrQuery;
 import org.dspace.core.Context;
-import org.dspace.discovery.embedding.ChunkingService;
 import org.dspace.discovery.embedding.EmbeddingService;
 import org.dspace.services.ConfigurationService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -40,7 +39,7 @@ public class SolrSemanticSearchPlugin implements SolrServiceSearchPlugin {
     private ConfigurationService configurationService;
 
     @Autowired(required = true)
-    private ChunkingService chunkingService;
+    private EmbeddingIndexingConfiguration indexingConfiguration;
 
     @Override
     public void additionalSearchParameters(Context context, DiscoverQuery discoveryQuery, SolrQuery solrQuery)
@@ -55,7 +54,7 @@ public class SolrSemanticSearchPlugin implements SolrServiceSearchPlugin {
             return;
         }
 
-        String textQuery = chunkingService.normalizeText(solrQuery.getQuery());
+        String textQuery = EmbeddingService.normalizeQuery(solrQuery.getQuery());
         if (StringUtils.isBlank(textQuery) || "*:*".equals(textQuery)) {
             return;
         }
@@ -73,20 +72,19 @@ public class SolrSemanticSearchPlugin implements SolrServiceSearchPlugin {
             String queryParser = configurationService
                     .getProperty("embeddings.search.query.parser", QUERY_PARSER_KNN);
             String effectiveQueryParser = resolveQueryParser(queryParser);
-            boolean solrMultiVectors = configurationService
-                    .getBooleanProperty(VectorConstants.SOLR_MULTI_VECTORS_PROPERTY, false);
-            String vectorField = VectorConstants.resolveVectorField(solrMultiVectors);
+            boolean multipleVectors = indexingConfiguration.usesMultipleVectors();
+            String vectorField = indexingConfiguration.vectorField();
             int topK = configurationService.getIntProperty(VectorConstants.SEARCH_TOP_K_PROPERTY, 10);
             double minReturn = configurationService.getPropertyAsType(
-                    "embeddings.search.min.return", 0.7d);
+                    VectorConstants.SEARCH_MIN_RETURN_PROPERTY, VectorConstants.DEFAULT_SEARCH_MIN_RETURN);
             String vectorPayload = vector.stream().map(String::valueOf).collect(Collectors.joining(","));
-            String vectorQuery = solrMultiVectors
+            String vectorQuery = multipleVectors
                     ? buildNestedMultiVectorQuery(solrQuery, effectiveQueryParser, vectorField, topK, minReturn,
                             vectorPayload)
                     : buildVectorQuery(effectiveQueryParser, vectorField, topK, minReturn, vectorPayload);
 
-            log.info("Executing semantic search using query parser '{}' for solr multi vectors {}",
-                    effectiveQueryParser, solrMultiVectors);
+            log.info("Executing semantic search using query parser '{}', Solr multivalued vectors {}",
+                    effectiveQueryParser, multipleVectors);
 
             if (!discoveryQuery.getSearchFields().contains(VectorConstants.SCORE_FIELD)) {
                 discoveryQuery.addSearchField(VectorConstants.SCORE_FIELD);

@@ -1,47 +1,110 @@
-# Busca Semântica e Híbrida (beta)
+# Semantic and hybrid Discovery search
 
-## Visão geral
+Semantic search ranks items by the similarity between query and item embeddings.
+Hybrid search combines the lexical and vector rankings with Reciprocal Rank Fusion
+(RRF) through the Solr 9.11 `/combined` handler. Discovery REST accepts
+`searchType=lexical|semantic|hybrid`.
 
-Esta funcionalidade adiciona dois modos beta à busca Discovery do DSpace, além da busca léxica tradicional:
+## Indexing strategies
 
-- **Busca semântica:** compara o significado da consulta e dos metadados dos itens por meio de embeddings.
-- **Busca híbrida:** combina o ranking da busca léxica com o ranking vetorial usando **RRF** (*Reciprocal Rank Fusion*).
+Set `embeddings.indexing.strategy` and `embeddings.indexing.fields` in
+`dspace/config/modules/embeddings.cfg` or override them in `local.cfg`.
 
-A implementação usa recursos de busca vetorial do **Solr 10.1 beta**, incluindo vetores densos, múltiplos vetores por item e a combinação de rankings por RRF.
+| Strategy | Input per item | Solr field |
+| --- | --- | --- |
+| `single` | One configured metadata field | `vector` |
+| `combined` | Two or more fields formatted as one input | `vector` |
+| `multiple` | One input for each populated configured field | `vector_multivalued` |
 
-## Indexação com embeddings
+Use exact metadata field names in `schema.element[.qualifier]` form, with each
+field listed once. DSpace joins repeated values within a field with a space in
+DSpace metadata order and skips blank values. If every field is empty, the item
+is indexed without a vector. All strategies submit complete prepared input to the
+provider, regardless of length.
 
-Durante a indexação, `SolrVectorIndexPlugin` gera embeddings por uma API compatível com OpenAI. A API, o modelo, as chaves e a dimensão esperada são configurados em `dspace/config/modules/embeddings.cfg`.
+### Single
 
-Há dois modos de armazenamento:
+```properties
+embeddings.indexing.strategy = single
+embeddings.indexing.fields = dc.title
+```
 
-1. **Vetor único:** gera um embedding do título e o armazena no campo `vector`.
-2. **Multivetores:** armazena vetores no campo `vector_multivalued` para o título e para os metadados configurados, como resumo (`dc.description.abstract`) e assunto (`dc.subject`). A consulta encontra o melhor vetor-filho e devolve o item-pai.
+### Combined with concatenation
 
-### Chunking de textos grandes
+```properties
+embeddings.indexing.strategy = combined
+embeddings.indexing.fields = dc.title, dc.description.abstract
+embeddings.indexing.combined.format = concat
+embeddings.indexing.combined.separator = " | "
+```
 
-Resumos e outros campos longos são normalizados e divididos em segmentos antes da vetorização. O tamanho do segmento, a sobreposição e a quantidade máxima de segmentos são configuráveis. Cada segmento recebe o título como contexto antes de gerar o embedding.
+DSpace joins the populated fields in configured order. Double quotes preserve
+spaces around the separator. Escape literal commas in separators or templates
+as `\,` because the DSpace configuration parser treats commas as list delimiters.
 
-Esse processo evita que um resumo extenso seja representado por apenas um vetor e melhora a recuperação quando o trecho relevante está em uma parte específica do texto.
+### Combined with a template
 
-## Fluxo de busca
+```properties
+embeddings.indexing.strategy = combined
+embeddings.indexing.fields = dc.title, dc.description.abstract
+embeddings.indexing.combined.format = template
+embeddings.indexing.combined.template = title: {dc.title} | text: {dc.description.abstract}
+```
 
-O REST aceita `searchType=lexical|semantic|hybrid` nos endpoints Discovery.
+The template specifies the placement and order of its placeholders. It must
+reference every configured field and may reference only those fields. If any
+field is missing, DSpace concatenates the available fields in configured order
+with the configured separator, without template labels.
 
-1. A consulta é normalizada e enviada ao serviço de embeddings.
-2. **Semântica:** `SolrSemanticSearchPlugin` substitui a consulta textual por uma consulta vetorial `knn` ou `vectorSimilarity` no Solr.
-3. **Híbrida:** `SolrHybridSearchPlugin` envia a consulta léxica e a vetorial ao handler `/combined` do Solr 10.1 beta. O `CombinedQuerySearchHandler` aplica RRF e retorna uma lista única ordenada.
-4. O campo `score` retornado pelo Solr é incluído na resposta REST.
+### Multiple
 
-Em caso de indisponibilidade do serviço de embeddings, a indexação e a busca mantêm o comportamento léxico, registrando o erro.
+```properties
+embeddings.indexing.strategy = multiple
+embeddings.indexing.fields = dc.title, dc.description.abstract, dc.subject
+```
 
-## Ativação
+A populated field produces its own vector even when another field contains
+identical text. Solr returns each matching item once, ranked by its best matching
+child vector. See the [Solr schema and query details](Solr%20Schema%20Changes%20for%20Multi-Valued%20Dense%20Vectors.md).
 
-Os modos são independentes e ficam desativados por padrão:
+## Provider and search settings
 
-- `semantic.search.enabled=false`
-- `hybrid.search.enabled=false`
+Semantic and hybrid search are independently disabled by default. Enable
+`semantic.search.enabled`, `hybrid.search.enabled`, or both to generate vectors
+during indexing. Use the same embedding model and output dimensions at both
+endpoints. The bundled Solr schema expects 1,024-dimensional unit-length
+vectors for dot-product similarity. Configure the provider to reject input
+that exceeds its model context limit. An endpoint that silently truncates input,
+such as Ollama's standard OpenAI-compatible embeddings endpoint, can return a
+successful response for incomplete text. DSpace can report length errors when
+the provider rejects the request.
 
-Para ativá-los, é necessário configurar um serviço de embeddings compatível, garantir que a dimensão do modelo corresponda ao `DenseVectorField` do Solr, aplicar o schema/configuração do Solr e reindexar o Discovery.
+If the provider rejects an item's batch, DSpace logs the failure and indexes
+the item for lexical search. Query-time provider failures fall back to lexical
+search. Both semantic and hybrid search support `knn` and `vectorSimilarity`.
+Both modes use `embeddings.search.min.return` as the `vectorSimilarity` threshold.
+The parser, topK settings, and RRF constant are set in `embeddings.cfg`.
 
-Os principais parâmetros disponíveis incluem `embeddings.solr.multi.vectors`, `embeddings.search.query.parser`, `embeddings.search.topK`, `embeddings.hybrid.topK` e `embeddings.hybrid.rrf.k`.
+## Upgrade, reindex, and rollback
+
+For an existing deployment with a single metadata source, select `single` and
+set its field. For an existing deployment with separate vectors, select
+`multiple` and list the former primary field followed by the other fields.
+Remove the superseded settings from local overrides.
+
+Restart indexing and search processes with the same strategy settings. Rebuild
+the **entire Discovery index** for the upgrade and whenever the strategy, fields,
+combined formatting, model, or dimensions change. Apply a matching Solr
+configset before rebuilding if the schema also changes. During the rebuild,
+vector and lexical results may be incomplete. For deployments that cannot
+tolerate this, build a separate core and switch indexing and search together.
+
+```bash
+[dspace]/bin/dspace index-discovery -b
+```
+
+A full rebuild clears vectors from the previous configuration. Normal item
+updates replace that item's document and any vector children. To roll back,
+restore the previous application, strategy configuration, and matching Solr
+configset, and either restore the matching index snapshot or rebuild Discovery
+with the restored settings.

@@ -1,11 +1,8 @@
 # Solr Schema Changes for Multi-Valued Dense Vectors
 
-## Objective
-
-Document Solr 10.1 beta schema requirements for semantic and hybrid search in DSpace, with explicit separation between:
-
-- Single-vector mode (`embeddings.solr.multi.vectors=false`): one vector per item
-- MultiVectors mode (`embeddings.solr.multi.vectors=true`): nested child vectors per item
+The repository's Discovery configset for Solr 9.11 supports all three indexing strategies.
+`single` and `combined` write one vector to the item document. `multiple` writes an
+ordered list of vectors to the same item update, and Solr creates the vector child documents.
 
 ## Schema Changes Always Required
 
@@ -21,9 +18,9 @@ Document Solr 10.1 beta schema requirements for semantic and hybrid search in DS
 <field name="vector" type="knn_vector" indexed="true" stored="false" />
 ```
 
-## Additional Schema Changes Only for MultiVectors
+## Additional Schema Requirements for Multiple
 
-Apply this section only when `embeddings.solr.multi.vectors=true`.
+These fields support `embeddings.indexing.strategy = multiple`.
 
 ### 1. Nested document field type
 
@@ -66,41 +63,25 @@ Because `search.uniqueid` is `type="string"`, `_root_` must also be `type="strin
 
 The vector query can be used directly by semantic search or as the vector component of hybrid search. Hybrid search is executed through the `/combined` handler, which uses Solr's `CombinedQuerySearchHandler` and RRF to combine the lexical and vector rankings.
 
-### Single-vector mode (`embeddings.solr.multi.vectors=false`)
+### Single and combined
 
-- Search field: derived from `embeddings.solr.multi.vectors`
-  - `false` -> `vector`
-  - `true` -> `vector_multivalued`
-- Query parser options:
-  - `knn`: `{!knn f=vector topK=N}[...]`
-  - `vectorSimilarity`: `{!vectorSimilarity f=vector minReturn=X}[...]`
+Both strategies query `vector` directly with the configured parser.
 
-### Multi-vector mode (`embeddings.solr.multi.vectors=true`)
+- `knn` uses `{!knn f=vector topK=N}[...]`.
+- `vectorSimilarity` uses `{!vectorSimilarity f=vector minReturn=X}[...]`.
 
-- Search field: derived from `embeddings.solr.multi.vectors`
-  - `false` -> `vector`
-  - `true` -> `vector_multivalued`
-- Parent/child query strategy:
-  - Set `allParents=*:* -_nest_path_:*`
-  - Build child query (KNN or vectorSimilarity)
-  - Wrap with parent join:
+### Multiple
 
-```text
-{!parent which=$allParents score=max v=$children.q}
-```
+Both parsers query `vector_multivalued` and join the results back to items using
+`{!parent which=$allParents score=max v=$children.q}`. The parent mask matches
+root documents using `*:* -_nest_path_:*`. KNN passes that mask as `childrenOf` so
+the nearest-neighbor limit applies to distinct parent items. With `vectorSimilarity`,
+each child vector is subject to the minimum similarity threshold, and the best
+matching child score ranks the item.
 
-This allows matching child vector chunks while returning parent item documents.
+Solr generates the children from the input vector list. DSpace preserves the
+configured field order and the provider's input-to-vector mapping. The generated
+children have no metadata field name attached. The number of child documents
+and vector index size grow with the number of populated fields.
 
-## Validation Checklist
-
-1. Always: `schema.xml` contains `knn_vector` and `vector`.
-2. If MultiVectors enabled: `schema.xml` contains `_nest_path_`, `_root_`, and `vector_multivalued`.
-3. If MultiVectors enabled: `search.resourceid`, `search.resourcetype`, and `search.uniqueid` are not required.
-4. Solr core is reloaded/recreated after schema changes.
-5. Discovery index is rebuilt.
-
-Command example:
-
-```bash
-[dspace]/bin/dspace index-discovery -b
-```
+See the [strategy configuration and reindex instructions](semantic-search-overview.md).

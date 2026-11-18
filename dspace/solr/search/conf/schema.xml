@@ -28,7 +28,7 @@
 <schema name="discovery" version="1.5">
 
   <types>
-    <fieldType name="knn_vector" class="solr.DenseVectorField" vectorDimension="1024" similarityFunction="dot_product" knnAlgorithm="hnsw" />
+    <fieldType name="knn_vector" class="solr.DenseVectorField" vectorDimension="768" similarityFunction="dot_product" knnAlgorithm="hnsw" />
     <fieldType name="string" class="solr.StrField" sortMissingLast="true" omitNorms="true"/>
 
     <fieldType name="boolean" class="solr.BoolField" sortMissingLast="true" omitNorms="true"/>

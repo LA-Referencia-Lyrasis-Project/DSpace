@@ -8,9 +8,15 @@
 package org.dspace.discovery.embedding;
 
 import java.io.IOException;
+import java.text.Normalizer;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import org.dspace.services.ConfigurationService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -20,16 +26,21 @@ import org.springframework.stereotype.Service;
 @Service
 public class EmbeddingService {
 
+    private static final Logger log = LogManager.getLogger(EmbeddingService.class);
+
+    private static final Pattern LINE_BREAKS = Pattern.compile("[\\n\\r]+");
+    private static final Pattern MULTIPLE_SPACES = Pattern.compile("\\s+");
+    private static final Pattern HYPHENATED_LINE_BREAK = Pattern.compile("-\\s*\\n\\s*");
+
     @Autowired(required = true)
     private EmbeddingApiClient embeddingApiClient;
 
+    @Autowired(required = true)
+    private ConfigurationService configurationService;
+
     public List<Float> embed(String text, String apiUrlProperty, String modelProperty, String apiKeyProperty)
             throws IOException, InterruptedException {
-        List<List<Float>> embeddings = embeddingApiClient.callEmbeddingAPI(
-                List.of(text),
-                apiUrlProperty,
-                modelProperty,
-                apiKeyProperty);
+        List<List<Float>> embeddings = embed(List.of(text), apiUrlProperty, modelProperty, apiKeyProperty);
 
         if (embeddings.isEmpty()) {
             return Collections.emptyList();
@@ -42,7 +53,43 @@ public class EmbeddingService {
     public List<List<Float>> embed(List<String> texts, String apiUrlProperty, String modelProperty,
             String apiKeyProperty)
             throws IOException, InterruptedException {
+        if (texts != null && log.isInfoEnabled()
+                && configurationService.getBooleanProperty("embeddings.log.inputs", false)) {
+            for (String text : texts) {
+                log.info("Embedding input [apiUrlProperty={}, modelProperty={}, text={}]",
+                        apiUrlProperty, modelProperty, text);
+            }
+        }
         return embeddingApiClient.callEmbeddingAPI(texts, apiUrlProperty, modelProperty, apiKeyProperty);
+    }
+
+    /**
+     * Preserves the existing normalization of Discovery search terms for the embedding provider.
+     */
+    public static String normalizeQuery(String input) {
+        if (input == null || input.isBlank()) {
+            return "";
+        }
+
+        String normalized = input.trim();
+
+        // Join words split by hyphen + line break
+        // Example: "multi-\nlingual" -> "multilingual"
+        normalized = HYPHENATED_LINE_BREAK.matcher(normalized).replaceAll("");
+
+        // Lowercase normalization
+        normalized = normalized.toLowerCase(Locale.ROOT);
+
+        // Replace remaining line breaks with spaces
+        normalized = LINE_BREAKS.matcher(normalized).replaceAll(" ");
+
+        // Collapse multiple spaces/tabs/newlines
+        normalized = MULTIPLE_SPACES.matcher(normalized).replaceAll(" ");
+
+        // Unicode normalization (ensures canonical representation)
+        normalized = Normalizer.normalize(normalized, Normalizer.Form.NFC);
+
+        return normalized;
     }
 
 }
