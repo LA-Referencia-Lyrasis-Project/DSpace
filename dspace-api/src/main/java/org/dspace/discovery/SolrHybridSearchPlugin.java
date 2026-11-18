@@ -18,10 +18,9 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.solr.client.solrj.SolrQuery;
-import org.apache.solr.common.util.Utils;
 import org.apache.solr.common.params.FacetParams;
+import org.apache.solr.common.util.Utils;
 import org.dspace.core.Context;
-import org.dspace.discovery.embedding.ChunkingService;
 import org.dspace.discovery.embedding.EmbeddingService;
 import org.dspace.services.ConfigurationService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -47,7 +46,7 @@ public class SolrHybridSearchPlugin implements SolrServiceSearchPlugin {
     private ConfigurationService configurationService;
 
     @Autowired(required = true)
-    private ChunkingService chunkingService;
+    private EmbeddingIndexingConfiguration indexingConfiguration;
 
     @Override
     public void additionalSearchParameters(Context context, DiscoverQuery discoveryQuery, SolrQuery solrQuery)
@@ -62,7 +61,7 @@ public class SolrHybridSearchPlugin implements SolrServiceSearchPlugin {
             return;
         }
 
-        String textQuery = chunkingService.normalizeText(solrQuery.getQuery());
+        String textQuery = EmbeddingService.normalizeQuery(solrQuery.getQuery());
         if (StringUtils.isBlank(textQuery) || "*:*".equals(textQuery)) {
             return;
         }
@@ -77,28 +76,26 @@ public class SolrHybridSearchPlugin implements SolrServiceSearchPlugin {
                 return;
             }
 
-            boolean solrMultiVectors = configurationService
-                    .getBooleanProperty(VectorConstants.SOLR_MULTI_VECTORS_PROPERTY, false);
-                String queryParser = configurationService
+            boolean multipleVectors = indexingConfiguration.usesMultipleVectors();
+            String queryParser = configurationService
                     .getProperty("embeddings.search.query.parser", QUERY_PARSER_KNN);
-                String effectiveQueryParser = resolveQueryParser(queryParser);
-            String vectorField = VectorConstants.resolveVectorField(solrMultiVectors);
-                int topK = configurationService.getIntProperty("embeddings.hybrid.topK",
+            String effectiveQueryParser = resolveQueryParser(queryParser);
+            String vectorField = indexingConfiguration.vectorField();
+            int topK = configurationService.getIntProperty("embeddings.hybrid.topK",
                     configurationService.getIntProperty(VectorConstants.SEARCH_TOP_K_PROPERTY, 10));
             int rrfK = configurationService.getIntProperty("embeddings.hybrid.rrf.k", 60);
-                double minReturn = configurationService.getPropertyAsType(
-                    "embeddings.hybrid.min.return", configurationService.getPropertyAsType(
-                        "embeddings.search.min.return", 0.7d));
+            double minReturn = configurationService.getPropertyAsType(
+                    VectorConstants.SEARCH_MIN_RETURN_PROPERTY, VectorConstants.DEFAULT_SEARCH_MIN_RETURN);
 
             String vectorPayload = vector.stream().map(String::valueOf).collect(Collectors.joining(","));
-            Map<String, Object> vectorQuery = solrMultiVectors
+            Map<String, Object> vectorQuery = multipleVectors
                     ? buildNestedMultiVectorQuery(effectiveQueryParser, vectorField, topK, minReturn, vectorPayload)
                     : buildVectorQuery(effectiveQueryParser, vectorField, topK, minReturn, vectorPayload);
 
-                Map<String, Object> combinedQuery = buildCombinedQuery(solrQuery, vectorQuery, rrfK);
+            Map<String, Object> combinedQuery = buildCombinedQuery(solrQuery, vectorQuery, rrfK);
 
-                log.info("Executing hybrid search using RRF with query parser '{}', topK {}, minReturn {}, rrf.k {}, "
-                        + "solr multi vectors {}", effectiveQueryParser, topK, minReturn, rrfK, solrMultiVectors);
+            log.info("Executing hybrid search using RRF with query parser '{}', topK {}, minReturn {}, rrf.k {}, "
+                    + "Solr multivalued vectors {}", effectiveQueryParser, topK, minReturn, rrfK, multipleVectors);
 
             if (!discoveryQuery.getSearchFields().contains(VectorConstants.SCORE_FIELD)) {
                 discoveryQuery.addSearchField(VectorConstants.SCORE_FIELD);

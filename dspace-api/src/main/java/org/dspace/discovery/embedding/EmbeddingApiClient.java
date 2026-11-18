@@ -17,7 +17,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.regex.Pattern;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
@@ -48,6 +50,10 @@ public class EmbeddingApiClient implements InitializingBean {
     private static final int DEFAULT_TIMEOUT_MS = 10_000;
     private static final int DEFAULT_RETRY_MAX_ATTEMPTS = 3;
     private static final int DEFAULT_RETRY_DELAY_MS = 500;
+    private static final Pattern CONTEXT_LIMIT = Pattern.compile(
+            "context[_ ](?:length|window)|too many (?:input )?tokens|input (?:is )?too long|"
+                    + "maximum (?:number of )?(?:input )?tokens|token limit",
+            Pattern.CASE_INSENSITIVE);
 
     @Autowired(required = true)
     private ConfigurationService configurationService;
@@ -139,6 +145,12 @@ public class EmbeddingApiClient implements InitializingBean {
                 break;
             }
 
+            if (statusCode == 413 || ((statusCode == 400 || statusCode == 422)
+                    && CONTEXT_LIMIT.matcher(response.body()).find())) {
+                throw new IOException("Embedding API rejected the complete input because it exceeded the provider "
+                        + "request size or model context limit (HTTP " + statusCode + ")");
+            }
+
             if (isRetryableStatus(statusCode) && attempt < retryMaxAttempts) {
                 log.warn("Embedding API returned status {} on attempt {}/{}. Retrying in {} ms.",
                         statusCode, attempt, retryMaxAttempts, getBackoffDelayMs(retryDelayMs, attempt));
@@ -146,33 +158,35 @@ public class EmbeddingApiClient implements InitializingBean {
                 continue;
             }
 
-            throw new IOException("""
-                    Embedding API request failed.
-                    Status: %d
-                    Response: %s
-                    """.formatted(
-                    statusCode,
-                    response.body()));
+            // Provider errors may echo the submitted metadata.
+            throw new IOException("Embedding API request failed (HTTP " + statusCode + ")");
         }
 
         if (response == null) {
             throw new IOException("Embedding API request failed after retries.", lastIOException);
         }
 
-        EmbeddingResponse embeddingResponse = objectMapper.readValue(
-                response.body(),
-                EmbeddingResponse.class);
-
-        List<EmbeddingData> data = embeddingResponse.data();
-
-        if (data == null || data.isEmpty()) {
-            return Collections.emptyList();
+        EmbeddingResponse embeddingResponse;
+        try {
+            embeddingResponse = objectMapper.readValue(response.body(), EmbeddingResponse.class);
+        } catch (JsonProcessingException e) {
+            throw new IOException("Embedding API returned an invalid embedding response");
+        }
+        List<EmbeddingData> data = embeddingResponse == null ? null : embeddingResponse.data();
+        if (data == null || data.size() != texts.size() || data.stream().anyMatch(item -> item == null)) {
+            throw new IOException("Embedding API must return one vector per input (expected " + texts.size() + ")");
         }
 
-        List<List<Float>> vectors = new ArrayList<>(data.size());
-
-        for (EmbeddingData item : data) {
-
+        // OpenAI-compatible providers can return results out of order. Also accept providers
+        // that omit every index and return results in request order.
+        boolean indexed = data.stream().anyMatch(item -> item.index() != null);
+        List<List<Float>> vectors = new ArrayList<>(Collections.nCopies(data.size(), null));
+        for (int position = 0; position < data.size(); position++) {
+            EmbeddingData item = data.get(position);
+            Integer index = indexed ? item.index() : Integer.valueOf(position);
+            if (index == null || index < 0 || index >= data.size() || vectors.get(index) != null) {
+                throw new IOException("Embedding API returned invalid or duplicate input indices");
+            }
             List<Float> vector = item.embedding();
 
             if (vector == null || vector.isEmpty()) {
@@ -191,7 +205,7 @@ public class EmbeddingApiClient implements InitializingBean {
                         vector.size()));
             }
 
-            vectors.add(List.copyOf(vector));
+            vectors.set(index, List.copyOf(vector));
         }
 
         return List.copyOf(vectors);

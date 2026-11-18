@@ -77,7 +77,8 @@
     <bean id="embeddingService" class="org.dspace.discovery.embedding.EmbeddingService"/>
     <bean id="embeddingApiClient" class="org.dspace.discovery.embedding.EmbeddingApiClient"
         autowire-candidate="true"/>
-    <bean id="chunkingService" class="org.dspace.discovery.embedding.ChunkingService"/>
+    <bean id="embeddingIndexingConfiguration" class="org.dspace.discovery.EmbeddingIndexingConfiguration"
+        autowire-candidate="true" lazy-init="false"/>
 
     <alias name="solrServiceResourceIndexPlugin"
         alias="org.dspace.discovery.SolrServiceResourceRestrictionPlugin"/>
