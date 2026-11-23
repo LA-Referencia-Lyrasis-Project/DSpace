@@ -12,6 +12,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -20,6 +21,7 @@ import java.util.List;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.solr.client.solrj.SolrQuery;
+import org.dspace.discovery.embedding.EmbeddingApiClient;
 import org.dspace.discovery.embedding.EmbeddingService;
 import org.dspace.services.ConfigurationService;
 import org.junit.Before;
@@ -31,8 +33,10 @@ import org.springframework.test.util.ReflectionTestUtils;
  */
 public class SolrVectorSearchPluginTest {
 
+    private static final String QUERY_TEMPLATE_PROPERTY = "embeddings.search.query.template";
+
     private final ConfigurationService configuration = mock(ConfigurationService.class);
-    private final EmbeddingService embeddings = mock(EmbeddingService.class);
+    private final EmbeddingApiClient embeddingApiClient = mock(EmbeddingApiClient.class);
     private final SolrSemanticSearchPlugin semantic = new SolrSemanticSearchPlugin();
     private final SolrHybridSearchPlugin hybrid = new SolrHybridSearchPlugin();
 
@@ -48,8 +52,13 @@ public class SolrVectorSearchPluginTest {
         when(configuration.getPropertyAsType("embeddings.search.min.return", 0.7d)).thenReturn(0.76d);
         when(configuration.getProperty("embeddings.indexing.combined.format", "concat")).thenReturn("concat");
         when(configuration.getProperty("embeddings.indexing.combined.separator", " | ")).thenReturn(" | ");
-        when(embeddings.embed("search text", null, null, null)).thenReturn(List.of(1.0f, 0.0f));
+        when(configuration.getProperty(QUERY_TEMPLATE_PROPERTY, "")).thenReturn("");
+        when(embeddingApiClient.callEmbeddingAPI(List.of("search text"), null, null, null))
+                .thenReturn(List.of(List.of(1.0f, 0.0f)));
 
+        EmbeddingService embeddings = new EmbeddingService();
+        ReflectionTestUtils.setField(embeddings, "configurationService", configuration);
+        ReflectionTestUtils.setField(embeddings, "embeddingApiClient", embeddingApiClient);
         for (SolrServiceSearchPlugin plugin : List.of(semantic, hybrid)) {
             ReflectionTestUtils.setField(plugin, "configurationService", configuration);
             ReflectionTestUtils.setField(plugin, "embeddingService", embeddings);
@@ -121,9 +130,52 @@ public class SolrVectorSearchPluginTest {
     }
 
     @Test
+    public void queryTemplateFormatsOnlyTheEmbeddingInputInBothSearchModes() throws Exception {
+        configure("single");
+        setParser("knn");
+        when(configuration.getProperty(QUERY_TEMPLATE_PROPERTY, ""))
+                .thenReturn("task: search result | query: {query}");
+        when(embeddingApiClient.callEmbeddingAPI(List.of("task: search result | query: search text"), null, null, null))
+                .thenReturn(List.of(List.of(0.0f, 1.0f)));
+
+        SolrQuery semanticQuery = search(semantic, "semantic");
+        assertEquals("{!knn f=vector topK=13}[0.0,1.0]", semanticQuery.getQuery());
+        assertEquals("search text", semanticQuery.get(VectorConstants.HIGHLIGHT_QUERY_PARAM));
+
+        SolrQuery hybridQuery = search(hybrid, "hybrid");
+        JsonNode combined = new ObjectMapper()
+                .readTree(hybridQuery.get(SolrHybridSearchPlugin.HYBRID_SEARCH_JSON_PARAM));
+        assertEquals("[0.0,1.0]", combined.at("/queries/vector/knn/query").asText());
+        assertEquals("Search Text", combined.at("/queries/lexical/lucene/query").asText());
+        assertEquals("search text", hybridQuery.get(VectorConstants.HIGHLIGHT_QUERY_PARAM));
+    }
+
+    @Test
+    public void queryTemplateSkipsEmptyAndMatchAllQueries() throws Exception {
+        when(configuration.getProperty(QUERY_TEMPLATE_PROPERTY, ""))
+                .thenReturn("task: search result | query: {query}");
+        for (String text : List.of(" ", "*:*")) {
+            assertEquals(text, search(semantic, "semantic", text).getQuery());
+            assertEquals(text, search(hybrid, "hybrid", text).getQuery());
+        }
+        verifyNoInteractions(embeddingApiClient);
+    }
+
+    @Test
+    public void queryTemplateWithoutPlaceholderFallsBackToLexicalSearch() throws Exception {
+        when(configuration.getProperty(QUERY_TEMPLATE_PROPERTY, "")).thenReturn("task: search result | query:");
+        assertEquals("Search Text", search(semantic, "semantic").getQuery());
+        SolrQuery hybridQuery = search(hybrid, "hybrid");
+        assertEquals("Search Text", hybridQuery.getQuery());
+        assertNull(hybridQuery.get(SolrHybridSearchPlugin.HYBRID_SEARCH_JSON_PARAM));
+        verifyNoInteractions(embeddingApiClient);
+    }
+
+    @Test
     public void providerFailureLeavesLexicalQueriesAvailable() throws Exception {
         configure("multiple");
-        when(embeddings.embed("search text", null, null, null)).thenThrow(new IOException("Provider unavailable"));
+        when(embeddingApiClient.callEmbeddingAPI(List.of("search text"), null, null, null))
+                .thenThrow(new IOException("Provider unavailable"));
         assertEquals("Search Text", search(semantic, "semantic").getQuery());
         SolrQuery hybridQuery = search(hybrid, "hybrid");
         assertFalse(hybridQuery.getBool(SolrHybridSearchPlugin.HYBRID_SEARCH_REQUEST_PARAM, false));
@@ -146,9 +198,13 @@ public class SolrVectorSearchPluginTest {
     }
 
     private SolrQuery search(SolrServiceSearchPlugin plugin, String type) throws SearchServiceException {
+        return search(plugin, type, "Search Text");
+    }
+
+    private SolrQuery search(SolrServiceSearchPlugin plugin, String type, String text) throws SearchServiceException {
         DiscoverQuery discoverQuery = new DiscoverQuery();
         discoverQuery.addProperty(VectorConstants.SEARCH_TYPE_PROPERTY, type);
-        SolrQuery solrQuery = new SolrQuery("Search Text");
+        SolrQuery solrQuery = new SolrQuery(text);
         solrQuery.setRows(10);
         solrQuery.setStart(0);
         solrQuery.addFilterQuery("search.resourcetype:2");

@@ -60,11 +60,7 @@ public class SolrSemanticSearchPlugin implements SolrServiceSearchPlugin {
         }
 
         try {
-            String apiUrl = configurationService.getProperty(VectorConstants.API_URL_SEARCH_PROPERTY);
-            String model = configurationService.getProperty(VectorConstants.MODEL_PROPERTY);
-            String apiKey = configurationService.getProperty(VectorConstants.API_KEY_SEARCH_PROPERTY);
-
-            List<Float> vector = embeddingService.embed(textQuery, apiUrl, model, apiKey);
+            List<Float> vector = embeddingService.embedQuery(textQuery);
             if (vector.isEmpty()) {
                 return;
             }
