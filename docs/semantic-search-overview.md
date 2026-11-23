@@ -72,7 +72,7 @@ child vector. See the [Solr schema and query details](Solr%20Schema%20Changes%20
 Semantic and hybrid search are independently disabled by default. Enable
 `semantic.search.enabled`, `hybrid.search.enabled`, or both to generate vectors
 during indexing. Use the same embedding model and output dimensions at both
-endpoints. The bundled Solr schema expects 1,024-dimensional unit-length
+endpoints. The bundled Solr schema expects 768-dimensional unit-length
 vectors for dot-product similarity. Configure the provider to reject input
 that exceeds its model context limit. An endpoint that silently truncates input,
 such as Ollama's standard OpenAI-compatible embeddings endpoint, can return a
@@ -84,6 +84,24 @@ the item for lexical search. Query-time provider failures fall back to lexical
 search. Both semantic and hybrid search support `knn` and `vectorSimilarity`.
 Both modes use `embeddings.search.min.return` as the `vectorSimilarity` threshold.
 The parser, topK settings, and RRF constant are set in `embeddings.cfg`.
+
+### Query template
+
+To apply the EmbeddingGemma 2 search prompt, add this setting to `local.cfg`.
+
+```properties
+embeddings.search.query.template = task: search result | query: {query}
+```
+
+DSpace replaces `{query}` with the normalized search text before sending it to
+the embedding provider. In hybrid search, the lexical part still uses the
+original Solr query. Highlighting uses the normalized search text. Leave the
+setting empty to send the normalized query as-is. A nonempty template without
+`{query}` triggers the lexical fallback. Escape literal commas as `\\,`.
+See the [EmbeddingGemma 2 task prompts](https://gemma.ai/models/embeddinggemma/inference/#optimizing-embeddings-with-task-prompts).
+
+Changing only the query template requires no Discovery reindex or schema change.
+To roll back the query template, remove the override or set it to an empty value.
 
 ## Upgrade, reindex, and rollback
 
