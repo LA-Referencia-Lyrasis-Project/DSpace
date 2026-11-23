@@ -79,7 +79,6 @@
     <bean id="embeddingService" class="org.dspace.discovery.embedding.EmbeddingService"/>
     <bean id="embeddingApiClient" class="org.dspace.discovery.embedding.EmbeddingApiClient"
         autowire-candidate="true"/>
-    <bean id="chunkingService" class="org.dspace.discovery.embedding.ChunkingService"/>
     <bean id="sharedWorkspaceSolrIndexPlugin" class="org.dspace.discovery.SharedWorkspaceSolrIndexPlugin">
         <constructor-arg name="additionalReadMetadata" ref="sharedWorkspaceAuthorMetadataFields"/>
     </bean>
