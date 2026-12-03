@@ -268,21 +268,23 @@ sequenceDiagram
     P->>DB: read local pending associations
     DB-->>P: pending ARKs
     P-->>C: pending ARKs
-    loop each CLI batch and ARK
+    loop each CLI batch
         C->>P: refresh pending status
-        P->>M: GET /arks/{ark}
-        M-->>P: current state and CIDs
-        P->>DB: update local state and CIDs
+        P->>M: POST /arks/status/batch?view=state
+        M-->>P: ordered states or individual errors
+        P->>DB: update local states
     end
     C->>DB: commit batch
 ```
 
 `--refresh-status` uses `identifier.dark.batch-size` to commit local updates
-per batch. The dARK API currently exposes status only per ARK, so each batch
-still performs one `GET /arks/{ark}` request for each pending ARK. It reports
-the number of dARKs checked, published, still pending, and failed. It can be
-run repeatedly by an administrator or a cron job until pending records reach
-`PUBLISHED`.
+per batch. Requests to `POST /api/v1/arks/status/batch?view=state` contain at
+most 100 ARKs. Individual errors leave those records pending for a later
+refresh; other results are applied. The lightweight view updates only state,
+leaving existing target and CIDs untouched. `P` confirms publication, not the
+current number of available replicas. This requires a Minter supporting the
+state view; reverting the client restores the previous per-ARK requests. No
+schema migration or reindex is required.
 
 ### `--refresh-uuid`
 
