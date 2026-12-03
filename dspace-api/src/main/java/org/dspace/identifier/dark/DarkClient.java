@@ -20,6 +20,8 @@ public interface DarkClient {
     DarkBatchResponse reserveARKs(String authorityId, String naan, List<String> clientItemIds)
         throws DarkIdentifierException;
 
+    DarkStatusBatchResponse getARKStates(List<String> arks) throws DarkIdentifierException;
+
     DarkArkResponse getARK(String ark) throws DarkIdentifierException;
 
     DarkArkResponse updateMetadata(String ark, DarkMetadataRequest metadata)

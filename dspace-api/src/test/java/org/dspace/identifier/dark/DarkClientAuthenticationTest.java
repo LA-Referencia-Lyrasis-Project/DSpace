@@ -89,6 +89,22 @@ public class DarkClientAuthenticationTest {
     }
 
     @Test
+    public void statusBatchUsesLightweightReadWithoutSigning() throws Exception {
+        reply(200, "{\"results\":[{\"ark\":\"ark:12345/test\",\"status\":{" +
+            "\"ark\":\"ark:12345/test\",\"state\":\"P\"}}]}");
+        DarkStatusBatchResponse batch = dark.getARKStates(List.of("ark:/12345/test"));
+        assertEquals("P", batch.results.get(0).status.getState());
+        ArgumentCaptor<HttpUriRequest> requests = ArgumentCaptor.forClass(HttpUriRequest.class);
+        verify(http).execute(requests.capture());
+        HttpUriRequest request = requests.getValue();
+        assertEquals("/prefix/api/v1/arks/status/batch", request.getURI().getRawPath());
+        assertEquals("view=state", request.getURI().getRawQuery());
+        assertEquals("{\"arks\":[\"ark:12345/test\"]}",
+            EntityUtils.toString(((HttpEntityEnclosingRequestBase) request).getEntity()));
+        assertFalse(request.containsHeader("X-DARK-Signature"));
+    }
+
+    @Test
     public void signedBatchAndMetadataPreserveWireBodyAndDisableResends() throws Exception {
         dark.reserveARKs(AUTHORITY, "12345", List.of("stable-item-id"));
         ArgumentCaptor<HttpUriRequest> requests = ArgumentCaptor.forClass(HttpUriRequest.class);

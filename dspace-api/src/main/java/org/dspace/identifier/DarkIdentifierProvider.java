@@ -36,6 +36,7 @@ import org.dspace.identifier.dark.DarkClient;
 import org.dspace.identifier.dark.DarkIdentifierException;
 import org.dspace.identifier.dark.DarkMetadataBuilder;
 import org.dspace.identifier.dark.DarkMetadataRequest;
+import org.dspace.identifier.dark.DarkStatusBatchResponse;
 import org.dspace.identifier.service.DarkService;
 import org.dspace.services.factory.DSpaceServicesFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -526,24 +527,53 @@ public class DarkIdentifierProvider extends FilteredIdentifierProvider {
      */
     public StatusRefreshResult refreshPendingStatuses(Context context, List<String> arks) throws SQLException {
         StatusRefreshResult result = new StatusRefreshResult();
+        List<DARK> pending = new ArrayList<>();
         for (String ark : arks) {
             DARK dark = darkService.findByArk(context, ark);
-            if (dark == null || (!DRAFT.equals(dark.getStatus()) && !UPDATE.equals(dark.getStatus()))) {
+            if (dark != null && (DRAFT.equals(dark.getStatus()) || UPDATE.equals(dark.getStatus()))) {
+                pending.add(dark);
+            }
+        }
+        for (int start = 0; start < pending.size(); start += 100) {
+            List<DARK> batch = pending.subList(start, Math.min(start + 100, pending.size()));
+            List<String> batchArks = batch.stream().map(DARK::getArk).toList();
+            result.checked += batch.size();
+            DarkStatusBatchResponse response;
+            try {
+                response = darkClient.getARKStates(batchArks);
+            } catch (DarkIdentifierException e) {
+                result.failed += batch.size();
+                log.warn("Unable to refresh dARK status batch.", e);
                 continue;
             }
-
-            result.checked++;
-            try {
-                if (!refreshStatus(context, dark, ark)) {
+            if (response == null || response.results == null || response.results.size() != batch.size()) {
+                result.failed += batch.size();
+                log.warn("Invalid dARK status batch response.");
+                continue;
+            }
+            for (int i = 0; i < batch.size(); i++) {
+                DARK dark = batch.get(i);
+                DarkStatusBatchResponse.Result entry = response.results.get(i);
+                String expectedArk = StringUtils.replaceOnce(dark.getArk(), "ark:/", "ark:");
+                if (entry == null || !expectedArk.equals(entry.ark) || entry.error != null ||
+                    entry.status == null || !expectedArk.equals(entry.status.getArk()) ||
+                    statusFromState(entry.status.getState()) == null) {
                     result.failed++;
-                } else if (PUBLISHED.equals(dark.getStatus())) {
+                    if (entry != null && entry.error != null) {
+                        log.warn("Unable to refresh dARK {}: code={}, retryable={}.",
+                                 dark.getArk(), entry.error.code, entry.error.retryable);
+                    } else {
+                        log.warn("Invalid dARK status result for {}.", dark.getArk());
+                    }
+                    continue;
+                }
+                dark.setStatus(entry.status.getState());
+                darkService.update(context, dark);
+                if (PUBLISHED.equals(dark.getStatus())) {
                     result.published++;
                 } else {
                     result.pending++;
                 }
-            } catch (SQLException | IdentifierException e) {
-                result.failed++;
-                log.warn("Unable to refresh dARK {} status.", ark, e);
             }
         }
         return result;

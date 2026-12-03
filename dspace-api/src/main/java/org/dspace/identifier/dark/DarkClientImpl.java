@@ -114,6 +114,19 @@ public class DarkClientImpl implements DarkClient {
     }
 
     @Override
+    public DarkStatusBatchResponse getARKStates(List<String> arks) throws DarkIdentifierException {
+        if (arks == null || arks.isEmpty() || arks.size() > 100 || arks.stream().anyMatch(StringUtils::isBlank)) {
+            throw new DarkIdentifierException("dARK status batch requires 1 to 100 ARKs.",
+                                              DarkIdentifierException.BAD_REQUEST);
+        }
+        HttpPost post = new HttpPost(minterApiUrl() + "/arks/status/batch?view=state");
+        post.setEntity(jsonEntity(Map.of("arks", arks.stream().map(DarkClientImpl::minterArk)
+            .collect(Collectors.toList()))));
+        applyHeaders(post, null, false);
+        return execute(post, DarkStatusBatchResponse.class);
+    }
+
+    @Override
     public DarkArkResponse getARK(String ark) throws DarkIdentifierException {
         HttpGet get = new HttpGet(minterApiUrl() + "/arks/" + minterArk(ark));
         applyHeaders(get, null);
@@ -143,6 +156,10 @@ public class DarkClientImpl implements DarkClient {
     }
 
     private void applyHeaders(HttpUriRequest request, String authorityId) throws DarkIdentifierException {
+        applyHeaders(request, authorityId, true);
+    }
+
+    private void applyHeaders(HttpUriRequest request, String authorityId, boolean sign) throws DarkIdentifierException {
         request.setHeader(HttpHeaders.ACCEPT, ContentType.APPLICATION_JSON.getMimeType());
         if (request instanceof HttpPost || request instanceof HttpPut) {
             request.setHeader(HttpHeaders.CONTENT_TYPE, ContentType.APPLICATION_JSON.getMimeType());
@@ -154,7 +171,7 @@ public class DarkClientImpl implements DarkClient {
         }
 
         if (authenticationService.isEnabled()) {
-            if (request instanceof HttpEntityEnclosingRequest modification) {
+            if (sign && request instanceof HttpEntityEnclosingRequest modification) {
                 try {
                     byte[] body = EntityUtils.toByteArray(modification.getEntity());
                     authenticationService.headers(request.getMethod(), request.getURI(), authorityId, body)

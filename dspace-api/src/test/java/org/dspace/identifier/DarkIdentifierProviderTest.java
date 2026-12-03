@@ -33,6 +33,7 @@ import org.dspace.content.logic.Filter;
 import org.dspace.content.service.DSpaceObjectService;
 import org.dspace.core.Context;
 import org.dspace.identifier.dark.DarkArkResponse;
+import org.dspace.identifier.dark.DarkStatusBatchResponse;
 import org.dspace.identifier.dark.DarkBatchResponse;
 import org.dspace.identifier.dark.DarkClient;
 import org.dspace.identifier.dark.DarkIdentifierException;
@@ -301,12 +302,20 @@ public class DarkIdentifierProviderTest {
         DarkArkResponse publishedResponse = new DarkArkResponse();
         publishedResponse.setState("P");
         publishedResponse.setArk("ark:12345/updating");
-        when(darkClient.getARK("ark:12345/updating")).thenReturn(publishedResponse);
+
 
         DarkArkResponse pendingResponse = new DarkArkResponse();
         pendingResponse.setState("D");
         pendingResponse.setArk("ark:12345/drafting");
-        when(darkClient.getARK("ark:12345/drafting")).thenReturn(pendingResponse);
+        DarkStatusBatchResponse batch = new DarkStatusBatchResponse();
+        DarkStatusBatchResponse.Result first = new DarkStatusBatchResponse.Result();
+        first.ark = publishedResponse.getArk();
+        first.status = publishedResponse;
+        DarkStatusBatchResponse.Result second = new DarkStatusBatchResponse.Result();
+        second.ark = pendingResponse.getArk();
+        second.status = pendingResponse;
+        batch.results = List.of(first, second);
+        when(darkClient.getARKStates(List.of("ark:12345/updating", "ark:12345/drafting"))).thenReturn(batch);
 
         DarkIdentifierProvider.StatusRefreshResult result = provider.refreshPendingStatuses(context);
 
@@ -315,9 +324,42 @@ public class DarkIdentifierProviderTest {
         assertEquals(1, result.getPending());
         assertEquals(0, result.getFailed());
         assertEquals(DarkIdentifierProvider.PUBLISHED, updating.getStatus());
-        verify(darkClient).getARK("ark:12345/updating");
-        verify(darkClient).getARK("ark:12345/drafting");
-        verify(darkClient, never()).getARK("ark:12345/published");
+        verify(darkClient).getARKStates(List.of("ark:12345/updating", "ark:12345/drafting"));
+    }
+
+    @Test
+    public void testRefreshAppliesSuccessAndLeavesIndividualErrorPending() throws Exception {
+        DARK success = new DARK();
+        success.setArk("ark:12345/success");
+        success.setStatus(DarkIdentifierProvider.DRAFT);
+        success.setLevel1Cid("existing-cid");
+        DARK failed = new DARK();
+        failed.setArk("ark:12345/failed");
+        failed.setStatus(DarkIdentifierProvider.UPDATE);
+        when(darkService.findByArk(context, success.getArk())).thenReturn(success);
+        when(darkService.findByArk(context, failed.getArk())).thenReturn(failed);
+        DarkStatusBatchResponse.Result good = new DarkStatusBatchResponse.Result();
+        good.ark = success.getArk();
+        good.status = new DarkArkResponse();
+        good.status.setArk(good.ark);
+        good.status.setState("P");
+        DarkStatusBatchResponse.Result bad = new DarkStatusBatchResponse.Result();
+        bad.ark = failed.getArk();
+        bad.error = new DarkStatusBatchResponse.Error();
+        bad.error.code = "blockchain_error";
+        bad.error.retryable = true;
+        DarkStatusBatchResponse batch = new DarkStatusBatchResponse();
+        batch.results = List.of(good, bad);
+        when(darkClient.getARKStates(List.of(success.getArk(), failed.getArk()))).thenReturn(batch);
+
+        DarkIdentifierProvider.StatusRefreshResult result =
+            provider.refreshPendingStatuses(context, List.of(success.getArk(), failed.getArk()));
+
+        assertEquals(2, result.getChecked());
+        assertEquals(1, result.getPublished());
+        assertEquals(1, result.getFailed());
+        assertEquals(DarkIdentifierProvider.UPDATE, failed.getStatus());
+        assertEquals("existing-cid", success.getLevel1Cid());
     }
 
     @Test
@@ -331,7 +373,7 @@ public class DarkIdentifierProviderTest {
             provider.refreshPendingStatuses(context, List.of("ark:12345/published"));
 
         assertEquals(0, result.getChecked());
-        verify(darkClient, never()).getARK("ark:12345/published");
+        verify(darkClient, never()).getARKStates(any());
     }
 
     @Test
